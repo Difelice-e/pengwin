@@ -14,7 +14,8 @@ e che nel frame del modello non c'e', con il risultato, e' un buco nei dati.
   rinvio, che altrimenti bloccherebbe il campionato per settimane.
 - Gli ingest di football-data e Understat devono essere riusciti nelle ultime
   30 ore: se la pipeline quotidiana e' ferma, il turno non si gioca.
-  Eccezione a tempo per la sola Understat: src/report/ripiego_xg.py (nota 25).
+  Eccezione per la sola Understat: src/report/ripiego_xg.py (note 26 e 29),
+  con un tetto di giorni dall'ultimo ingest Understat riuscito.
 
 Funziona con qualunque frame prodotto da `src.report.dataset.carica`
 (colonne Div, MatchDate, HomeTeam, AwayTeam con i nomi football-data).
@@ -102,8 +103,8 @@ def controlla(db, d: pd.DataFrame, leghe, adesso: datetime | None = None) -> lis
             fermi.remove("ingest_understat")
             fd = d[d["fonte_xg"] == "fd"] if "fonte_xg" in d else d.iloc[0:0]
             per_lega = ", ".join(f"{k} {v}" for k, v in fd.groupby("Div").size().items())
-            print(f"dati: RIPIEGO xG football-data (turno degradato, deroga fino al "
-                  f"{ripiego_xg.SCADENZA:%d/%m}): {st.motivo}; {len(fd)} partite dal "
+            print(f"dati: RIPIEGO xG football-data (turno degradato, regola del 20/11, "
+                  f"valida fino al {st.fino:%d/%m}): {st.motivo}; {len(fd)} partite dal "
                   f"{st.dal:%d/%m} con xG football-data corretti"
                   + (f" ({per_lega})" if per_lega else ""))
     motivi = [f"{job}: nessuna esecuzione riuscita nelle ultime "
