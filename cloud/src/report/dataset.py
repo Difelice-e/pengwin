@@ -6,7 +6,7 @@ Div, MatchDate, HomeTeam, AwayTeam, FTHG, FTAG, xgh, xga.
 Gli xG vengono da Understat (fonte unica per la stima della forza); quelli
 pubblicati da football-data dal 2026/27 non sono intercambiabili — differenza
 mediana 0,18 ma massima 2,02 sulle partite in comune — e restano di controllo.
-Unica eccezione: il ripiego a tempo di src/report/ripiego_xg.py, che si accende
+Unica eccezione: il ripiego di src/report/ripiego_xg.py, che si accende
 da solo solo se Understat e' fermo, e la colonna `fonte_xg` dice dove e' stato
 usato ("us" o "fd").
 """

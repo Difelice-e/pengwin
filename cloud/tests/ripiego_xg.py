@@ -151,16 +151,54 @@ check("riga 'dati: RIPIEGO' per il log del turno", True,
 check("la riga dice quante partite e dove", True, "3 partite dal 01/11" in uscita.getvalue()
       and "I1 2, SP1 1" in uscita.getvalue())
 
-# --- senza ripiego il controllo rifiuta come prima -----------------------------
-d_vecchio = dataset.carica(db, adesso=roma("2026-11-09T10:00"))
-check("dopo la scadenza: ripiego spento", (False, "scaduto"),
-      (ripiego_xg.stato(db, roma("2026-11-09T10:00")).attivo,
-       ripiego_xg.stato(db, roma("2026-11-09T10:00")).motivo.split()[0]))
-check("dopo la scadenza: nessuna partita riempita", 0, int((d_vecchio.fonte_xg == "fd").sum()))
+# --- regola del 20/11: niente data fissa, tetto di 42 giorni ---------------------
+def log_al(quando):
+    """Understat fermo dal 1/11 alle 12:55, football-data riuscito poco prima di `quando`."""
+    return [log("ingest_understat", "2026-11-01T12:55"),
+            log("ingest_understat", quando, "parziale"),
+            log("ingest_football_data", quando)]
+
+
+check("tetto: 42 giorni", 42, ripiego_xg.TETTO.days)
+SABATO = roma("2026-11-21T10:00")                     # turno W47 recuperato a mano
+db_w47 = DB(PARTITE, XG, log_al("2026-11-21T05:15"))
+st = ripiego_xg.stato(db_w47, SABATO)
+check("W47, sabato 21/11: ripiego attivo (la vecchia scadenza del 9/11 non c'e' piu')",
+      True, st.attivo)
+check("W47: valido fino a domenica 13/12 alle 12:55", "2026-12-13 12:55",
+      f"{st.fino:%Y-%m-%d %H:%M}")
+uscita = io.StringIO()
+with contextlib.redirect_stdout(uscita):
+    motivi = freschezza.controlla(DB(PARTITE, [x for x in XG if x["datetime"] >= "2026-10-31"],
+                                     log_al("2026-11-21T05:15")),
+                                  dataset.carica(db_w47, adesso=SABATO), ["I1", "SP1"], adesso=SABATO)
+check("W47: controllo superato", [], motivi)
+check("W47: la riga di log dice regola e fine", True,
+      "regola del 20/11, valida fino al 13/12" in uscita.getvalue())
+check("ultimo turno coperto, venerdi' 11/12 alle 19:00: attivo", True,
+      ripiego_xg.stato(DB(PARTITE, XG, log_al("2026-12-11T05:15")), roma("2026-12-11T19:00")).attivo)
+check("domenica 13/12 alle 12:54: ancora attivo", True,
+      ripiego_xg.stato(DB(PARTITE, XG, log_al("2026-12-13T05:15")), roma("2026-12-13T12:54")).attivo)
+
+# --- oltre il tetto il controllo rifiuta come prima -----------------------------
+OLTRE = roma("2026-12-13T12:56")
+db_oltre = DB(PARTITE, XG, log_al("2026-12-13T05:15"))
+st = ripiego_xg.stato(db_oltre, OLTRE)
+check("oltre il tetto: ripiego spento", (False, "oltre"), (st.attivo, st.motivo.split()[0]))
+d_vecchio = dataset.carica(db_oltre, adesso=OLTRE)
+check("oltre il tetto: nessuna partita riempita", 0, int((d_vecchio.fonte_xg == "fd").sum()))
 with contextlib.redirect_stdout(io.StringIO()):
-    motivi = freschezza.controlla(cal_db, d_vecchio, ["I1", "SP1"], adesso=roma("2026-11-09T10:00"))
-check("dopo la scadenza, Understat fermo: rifiuta per l'ingest come prima", True,
+    motivi = freschezza.controlla(db_oltre, d_vecchio, ["I1", "SP1"], adesso=OLTRE)
+check("oltre il tetto, Understat fermo: rifiuta per l'ingest come prima", True,
       any(m.startswith("ingest_understat") for m in motivi))
+check("Understat che torna dopo il tetto: ripiego spento, nessun rifiuto per l'ingest",
+      (False, []),
+      (ripiego_xg.stato(DB(PARTITE, XG, [log("ingest_understat", "2026-12-14T05:15"),
+                                         log("ingest_football_data", "2026-12-14T05:15")]),
+                        roma("2026-12-14T10:00")).attivo,
+       [m for m in freschezza.ingest_fermi(DB(PARTITE, XG, [log("ingest_understat", "2026-12-14T05:15"),
+                                                            log("ingest_football_data", "2026-12-14T05:15")]),
+                                           roma("2026-12-14T10:00"))]))
 
 db_tutto_fermo = DB(PARTITE, XG, [log("ingest_understat", "2026-11-01T12:55"),
                                   log("ingest_football_data", "2026-11-03T13:53")])
