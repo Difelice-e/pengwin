@@ -176,7 +176,7 @@ const CHIAVE = "sb_publishable_KPLnF6VmHPgBC7uEOA7GyA_AUUffl5D";
 const MEMORIA = "pengwin-reale-refresh";
 
 const LEGHE = {E0: "Premier League", I1: "Serie A"};
-const SEL = {"1X2|1": "1", "1X2|X": "X", "1X2|2": "2", "OU25|over": "Over 2.5", "OU25|under": "Under 2.5"};
+const SEL = {"BTTS|gg": "Goal", "BTTS|ng": "No Goal", "1X2|1": "1", "1X2|X": "X", "1X2|2": "2", "OU25|over": "Over 2.5", "OU25|under": "Under 2.5"};
 const APERTE = ["piazzata", "parziale", "abbinata"];
 
 /* ---------------------------------------------------------- utilita' */
@@ -294,7 +294,7 @@ async function raccogli() {
   }
   if (!acc.length) return {stato: "non_autorizzato"};
   const facoltativa = p => p.catch(e => { if (e instanceof Mancante) return null; throw e; });
-  const [giocate, saldi, prereg, log, config, notizie] = await Promise.all([
+  const [giocate, saldi, prereg, log, config, notizie, btts, bttsAttivo] = await Promise.all([
     leggi("giocate_reali", {select: "*", order: "inizio.asc"}),
     leggi("saldi_reali", {select: "il,disponibile,esposizione,totale", order: "il.desc", limit: 1})
       .catch(e => { if (e instanceof Mancante) return []; throw e; }),
@@ -305,13 +305,17 @@ async function raccogli() {
     // tabelle di sql/automatico.sql: finche' non ci sono, la pagina funziona senza
     facoltativa(leggi("config_reale", {select: "attivo,modificato_il,modificato_da", id: "eq.1"})),
     facoltativa(leggi("notizie_giocate", {select: "riferimento,giudizio,forza,motivazione",
-                                          braccio: "eq.reale"}))
+                                          braccio: "in.(reale,btts)"})),
+    // sql/btts_reale.sql: Goal/No Goal con soldi veri, registro e interruttore a parte
+    facoltativa(leggi("giocate_reali_btts", {select: "*", order: "inizio.asc"})),
+    facoltativa(leggi("config_reale", {select: "btts_attivo", id: "eq.1"}))
   ]);
   const nz = {};
   (notizie || []).forEach(n => { nz[n.riferimento] = n; });
   return {stato: "ok", giocate, saldo: saldi[0] || null,
           pre: (prereg[0] && prereg[0].valore) || {}, log,
-          config: config === null ? null : (config[0] || null), notizie: nz};
+          config: config === null ? null : (config[0] || null), notizie: nz,
+          btts, bttsAttivo: !!(bttsAttivo && bttsAttivo[0] && bttsAttivo[0].btts_attivo)};
 }
 
 function calcola(d) {
@@ -428,6 +432,8 @@ function statoServer(log) {
     ["reale_fotografia", "Fotografie delle quote", 3 * 60],
     ["reale_chiusura", "Chiusure (CLV)", null],
     ["reale_contabilizza", "Esiti da Betfair", null],
+    ...(log.some(x => x.job === "reale_btts_turno")
+      ? [["reale_btts_turno", "Goal/No Goal con soldi veri", null]] : []),
     ["carta_btts_contabilizza", "Esiti Goal/No Goal su carta", 26 * 60]
   ];
   return voci.map(([job, nome, maxMin]) => {
@@ -496,6 +502,36 @@ async function cambiaInterruttore(ev) {
     b.disabled = false;
     alert("Interruttore non cambiato: " + e.message);
   }
+}
+
+/* Goal/No Goal con soldi veri: mai sommato ai numeri del resto della pagina. */
+function sezioneBtts(d) {
+  if (!d.btts) return "";                  // sql/btts_reale.sql non ancora lanciato
+  const c = calcola({giocate: d.btts});
+  const recenti = d.btts.slice().sort((a, b) => String(b.inizio).localeCompare(String(a.inizio)));
+  return `<section id="btts">
+  <div class="shead"><h2>Goal/No Goal, conteggio separato</h2>
+    <span class="stamp">${d.bttsAttivo ? "attivo" : "spento"}</span></div>
+  <p class="nota">Soldi veri, 2 € fissi a giocata. Queste giocate non entrano in nessun altro numero di
+  questa pagina, né nella prova delle 200: solo il saldo del conto è in comune. Prima valutazione
+  a 100 giocate con chiusura.</p>
+  <div class="metriche">
+    <div class="met primaria"><div class="k">CLV medio</div>
+      <div class="val ${cls(c.media)}">${pct(c.media)}</div>
+      <div class="note">${c.n ? `${c.n} di 100 giocate` : "nessuna chiusura ancora"}${c.lo === null ? ""
+        : ` · IC95 ${pct(c.lo)} / ${pct(c.hi)}`}</div></div>
+    <div class="met"><div class="k">Risultato netto</div>
+      <div class="val ${cls(c.netto)}">${c.chiuse.length ? num(c.netto, 2, true) + " €" : "—"}</div>
+      <div class="note">${c.decise.length ? `${c.vinte} vinte su ${c.decise.length} · ${num(c.volume)} € giocati` : "nessuna giocata chiusa"}</div></div>
+    <div class="met"><div class="k">In gioco</div>
+      <div class="val">${num(c.esposto)} €</div>
+      <div class="note">${c.aperte.length} giocate aperte</div></div>
+    <div class="met"><div class="k">Da controllare</div>
+      <div class="val ${c.problemi.length ? "neg" : ""}">${c.problemi.length}</div>
+      <div class="note">respinte, incerte o non inviate</div></div>
+  </div>
+  ${tabellaGiocate(recenti, "nessuna giocata ancora")}
+</section>`;
 }
 
 /* ------------------------------------------------------------ pagina */
@@ -621,6 +657,8 @@ ${c.problemi.length ? `<section>
     <tbody>${perTurno(d.giocate) || '<tr><td colspan="7" class="vuoto">nessun turno</td></tr>'}</tbody>
   </table></div>
 </section>
+
+${sezioneBtts(d)}
 
 <section>
   <div class="shead"><h2>Il server</h2></div>
