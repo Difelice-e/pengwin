@@ -83,8 +83,9 @@ margine). `q_bfe_*` e' piu' severo ma parte dal 2024/25.
 **Due fonti xG che non coincidono.** Dal 2026/27 football-data pubblica xG propri
 (`xg_casa_fd`). Confrontati con Understat sulle 98 partite in comune: differenza
 mediana 0,18 xG ma massima 2,02, e solo il 67% entro 0,3. Sono modelli diversi.
-Usarne **una sola** per la stima della forza — Understat, che ha storico dal 2014 —
-e tenere l'altra come controllo di sanita', mai mescolarle nella stessa serie.
+Per la stima della forza vale Understat, che ha storico dal 2014. Le partite che
+Understat non ha (e' fermo dall'1/11/2026) usano gli xG di football-data piu' la
+differenza media del campionato: regola e misure in `src/report/ripiego_xg.py`.
 
 ## Note tecniche
 

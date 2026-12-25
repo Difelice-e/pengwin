@@ -3,17 +3,15 @@ Costruisce da Supabase il frame di addestramento che sul PC era
 data/processed/xg_final.csv, con le stesse colonne attese dal modello:
 Div, MatchDate, HomeTeam, AwayTeam, FTHG, FTAG, xgh, xga.
 
-Gli xG vengono da Understat (fonte unica per la stima della forza); quelli
-pubblicati da football-data dal 2026/27 non sono intercambiabili — differenza
-mediana 0,18 ma massima 2,02 sulle partite in comune — e restano di controllo.
-Unica eccezione: il ripiego di src/report/ripiego_xg.py, che si accende
-da solo solo se Understat e' fermo, e la colonna `fonte_xg` dice dove e' stato
-usato ("us" o "fd").
+Gli xG vengono da Understat; le partite che Understat non ha usano quelli di
+football-data con la correzione del campionato (src/report/ripiego_xg.py). Le due
+fonti non sono intercambiabili senza correzione: differenza mediana 0,18, massima
+2,02 sulle partite in comune. La colonna `fonte_xg` dice quale e' stata usata
+("us" o "fd").
 """
 from __future__ import annotations
 
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -21,6 +19,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from src.db.client import client          # noqa: E402
 from src.ingest.squadre import a_understat  # noqa: E402
+from src.report import ripiego_xg        # noqa: E402
 
 # Scarto massimo fra le date della stessa partita nelle due fonti. Sui 5.708
 # risultati 2023-2027 la stessa partita dista al piu' 11 giorni (Udinese-Roma
@@ -32,7 +31,7 @@ from src.ingest.squadre import a_understat  # noqa: E402
 SCARTO_MAX = pd.Timedelta(days=30)
 
 
-def carica(db=None, adesso: datetime | None = None) -> pd.DataFrame:
+def carica(db=None) -> pd.DataFrame:
     db = db or client()
     p = pd.DataFrame(db.select(
         "partite",
@@ -73,11 +72,7 @@ def carica(db=None, adesso: datetime | None = None) -> pd.DataFrame:
     for c in ("FTHG", "FTAG", "xgh", "xga", "xg_fd_casa", "xg_fd_trasf"):
         d[c] = pd.to_numeric(d[c], errors="coerce")
     d["fonte_xg"] = "us"
-
-    from src.report import ripiego_xg     # import qui: ripiego_xg importa freschezza
-    st = ripiego_xg.stato(db, adesso)
-    if st.attivo:
-        d = ripiego_xg.applica(d, st.dal)
+    d = ripiego_xg.applica(d)
 
     d = d.drop(columns=["xg_fd_casa", "xg_fd_trasf"])
     return d.dropna(subset=["FTHG", "FTAG", "xgh", "xga"]).sort_values("MatchDate")
