@@ -21,6 +21,9 @@ La commissione Betfair si paga per mercato sulle vincite nette, quindi si legge
 a livello di mercato (`groupBy: MARKET`). Se Betfair non la restituisce si
 stima al 4,5% e lo si scrive in `note`.
 
+Il Goal/No Goal reale (`giocate_reali_btts`) si regola allo stesso modo, in un
+passo a parte: un errore li' non ferma le giocate principali.
+
 Scrive anche il saldo del conto in `saldi_reali` (se la tabella c'e'), quando
 cambia rispetto all'ultima lettura: e' quello che mostra la dashboard privata.
 Il P&L invece si calcola dalle giocate chiuse, non dalla differenza di saldo,
@@ -46,8 +49,11 @@ SALDO_OGNI = timedelta(hours=3)
 STATI_CON_ORDINE = ("piazzata", "parziale", "abbinata")
 
 
-def da_regolare(db, adesso: datetime) -> list[dict]:
-    righe = db.select("giocate_reali", colonne="*", filtri={
+TABELLA_BTTS = "giocate_reali_btts"        # Goal/No Goal con soldi veri: btts_reale.py
+
+
+def da_regolare(db, adesso: datetime, tabella: str = "giocate_reali") -> list[dict]:
+    righe = db.select(tabella, colonne="*", filtri={
         "esito": "is.null", "bet_id": "not.is.null",
         "stato": f"in.({','.join(STATI_CON_ORDINE)})",
         "inizio": f"lt.{(adesso - ATTESA_DOPO_INIZIO).isoformat()}",
@@ -129,7 +135,8 @@ def valori_contabili(riga: dict, o: dict, commissione_mercato: float | None,
     return out
 
 
-def contabilizza(s, db, righe: list[dict], adesso: datetime, scrivi: bool = True) -> tuple[int, int]:
+def contabilizza(s, db, righe: list[dict], adesso: datetime, scrivi: bool = True,
+                 tabella: str = "giocate_reali") -> tuple[int, int]:
     regolati = ordini_regolati(s, [r["bet_id"] for r in righe])
     chiusi = {r["market_id"] for r in righe
               if regolati.get(r["bet_id"], {}).get("_tipo") == "SETTLED"}
@@ -152,7 +159,7 @@ def contabilizza(s, db, righe: list[dict], adesso: datetime, scrivi: bool = True
               f"{r['mercato']} {r['selezione']} -> {v['esito']}  netto {v['profitto_netto']:+.2f}"
               + (f"  (commissione {v['commissione']:.2f})" if v.get("commissione") else ""))
         if scrivi:
-            db.update("giocate_reali", {"id": f"eq.{r['id']}"}, v)
+            db.update(tabella, {"id": f"eq.{r['id']}"}, v)
         fatte += 1
     return fatte, attesa
 
@@ -188,11 +195,15 @@ def main(argv=None) -> int:
     db = client()
     adesso = datetime.now(timezone.utc)
     righe = da_regolare(db, adesso)
+    try:
+        btts = da_regolare(db, adesso, TABELLA_BTTS)
+    except Exception:                                        # noqa: BLE001
+        btts = []          # tabella non ancora creata: niente da fare
     ultimo = ultimo_saldo(db)
     saldo_vecchio = ultimo is not None and (
         not ultimo or datetime.fromisoformat(ultimo["il"].replace("Z", "+00:00"))
         < adesso - SALDO_OGNI)
-    if not righe and not saldo_vecchio and not a.prova:
+    if not righe and not btts and not saldo_vecchio and not a.prova:
         return 0           # niente da fare: nessun login
 
     try:
@@ -204,6 +215,16 @@ def main(argv=None) -> int:
     fatte, attesa = (contabilizza(s, db, righe, adesso, scrivi=not a.prova)
                      if righe else (0, 0))
     print(f"contabilizzate {fatte}, non ancora regolate da Betfair {attesa}")
+    if btts:
+        try:
+            f2, a2 = contabilizza(s, db, btts, adesso, scrivi=not a.prova, tabella=TABELLA_BTTS)
+            print(f"Goal/No Goal reale: contabilizzate {f2}, in attesa {a2}")
+            if not a.prova:
+                db.log("reale_btts_contabilizza", "ok", f2, f"{a2} in attesa")
+        except Exception as e:                               # noqa: BLE001
+            print(f"[!] Goal/No Goal reale non contabilizzato: {e}")
+            if not a.prova:
+                db.log("reale_btts_contabilizza", "errore", 0, str(e)[:500])
     registra_saldo(s, db, ultimo, adesso, scrivi=not a.prova)
     if righe and not a.prova:
         db.log("reale_contabilizza", "ok", fatte, f"{attesa} in attesa")

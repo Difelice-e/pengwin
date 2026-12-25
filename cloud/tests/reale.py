@@ -325,6 +325,8 @@ class DBChiusura(FintoDB):
         return len(righe)
 
     def select(self, tabella, colonne="*", filtri=None):
+        if tabella != "giocate_reali":
+            return []
         stati = filtri["stato"][4:-1].split(",")
         entro = datetime.fromisoformat(filtri["inizio"][4:])
         return [dict(r) for r in self.righe.values() if r["stato"] in stati

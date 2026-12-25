@@ -73,12 +73,13 @@ def _tipo(nome_mercato: str) -> str | None:
     if n.startswith("match odds"):
         return "1X2"
     if n.startswith("both teams to score"):
-        return "BTTS"          # Goal/No Goal: solo fotografie, non si gioca
+        return "BTTS"          # Goal/No Goal: qui no, ha il suo braccio
     return "OU25" if "2.5" in n else None
 
 
-# Mercati giocati con soldi veri. Il Goal/No Goal (BTTS) e' fotografato ma
-# non giocato: il modello non e' mai stato verificato su quel mercato.
+# Mercati del braccio reale principale (la prova delle 200 giocate). Il
+# Goal/No Goal (BTTS) non entra qui: ha regole, puntata fissa, registro e
+# conteggio propri (btts_reale.py).
 MERCATI_GIOCATI = ("1X2", "OU25")
 STATI_OCCUPATI = ("da_piazzare", "piazzata", "parziale", "abbinata", "incerta", "chiusa")
 
