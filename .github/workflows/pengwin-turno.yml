@@ -123,3 +123,10 @@ jobs:
             fi
             exit $rc
           fi
+
+      # Modello in ombra (src/report/ombra.py): previsioni senza soldi accanto a
+      # quelle del modello attuale. Un guasto qui non deve fermare nient'altro.
+      - name: Modello in ombra (nessuna giocata)
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.solo_anteprima != true) }}
+        continue-on-error: true
+        run: python -m src.report.ombra --registra

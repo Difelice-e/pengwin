@@ -83,3 +83,9 @@ jobs:
       # come ripiego (prima aspettava football-data, cioe' 3-4 giorni).
       - name: Contabilizza il Goal/No Goal su carta
         run: python -m src.report.settle_btts --scrivi
+
+      # Modello in ombra (src/report/ombra.py): previsioni senza soldi accanto a
+      # quelle del modello attuale. Un guasto qui non deve fermare nient'altro.
+      - name: Modello in ombra (nessuna giocata)
+        continue-on-error: true
+        run: python -m src.report.ombra --registra
