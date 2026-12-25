@@ -150,11 +150,11 @@ def _stato(size: float, abbinato: float) -> str:
     return "parziale" if abbinato > 0 else "piazzata"
 
 
-def _aggiorna(db, riga: dict, valori: dict) -> None:
+def _aggiorna(db, tabella: str, riga: dict, valori: dict) -> None:
     try:
-        db.update("giocate_reali", {"id": f"eq.{riga['id']}"}, valori)
+        db.update(tabella, {"id": f"eq.{riga['id']}"}, valori)
     except Exception as e:                                   # noqa: BLE001
-        print(f"[!!] riga {riga['id']} NON aggiornata su Supabase ({e}): {valori}")
+        print(f"[!!] {tabella} {riga['id']} NON aggiornata su Supabase ({e}): {valori}")
 
 
 def _da_ordine(o: dict, size: float) -> dict:
@@ -171,11 +171,13 @@ def ordini_presenti(s, market_id: str) -> dict[str, dict]:
             if o.get("customerOrderRef")}
 
 
-def piazza(s, db, log: api.LogOrdini, righe: list[dict], turno: str) -> dict:
+def piazza(s, db, log: api.LogOrdini, righe: list[dict], turno: str,
+           tabella: str = "giocate_reali") -> dict:
     """Invia le giocate in stato da_piazzare, un mercato per volta.
 
     Idempotente: prima di inviare chiede a Betfair quali ordini con lo stesso
-    customerOrderRef esistono gia', e non li rimanda.
+    customerOrderRef esistono gia', e non li rimanda. `tabella` e' il registro
+    da aggiornare: il Goal/No Goal reale ha il suo (src/reale/btts_reale.py).
     """
     conti = {"inviate": 0, "gia_presenti": 0, "respinte": 0, "incerte": 0,
              "annullate": 0, "abbinato": 0.0}
@@ -188,8 +190,8 @@ def piazza(s, db, log: api.LogOrdini, righe: list[dict], turno: str) -> dict:
         b = libro.get(market_id) or {}
         if b.get("status") != "OPEN" or b.get("inplay"):
             for r in gruppo:
-                _aggiorna(db, r, {"stato": "annullata",
-                                  "errore": f"mercato {b.get('status')} inplay={b.get('inplay')}"})
+                _aggiorna(db, tabella, r, {"stato": "annullata",
+                                           "errore": f"mercato {b.get('status')} inplay={b.get('inplay')}"})
                 conti["annullate"] += 1
             continue
 
@@ -200,7 +202,7 @@ def piazza(s, db, log: api.LogOrdini, righe: list[dict], turno: str) -> dict:
             # `--invia --riprendi` le ritenta.
             print(f"[!] {market_id}: impossibile verificare gli ordini esistenti ({e}), salto")
             for r in gruppo:
-                _aggiorna(db, r, {"errore": f"verifica non riuscita, non inviata: {e}"})
+                _aggiorna(db, tabella, r, {"errore": f"verifica non riuscita, non inviata: {e}"})
                 conti["incerte"] += 1
             continue
 
@@ -208,7 +210,7 @@ def piazza(s, db, log: api.LogOrdini, righe: list[dict], turno: str) -> dict:
         for r in gruppo:
             o = presenti.get(r["customer_order_ref"])
             if o:
-                _aggiorna(db, r, _da_ordine(o, float(r["stake_richiesto"])))
+                _aggiorna(db, tabella, r, _da_ordine(o, float(r["stake_richiesto"])))
                 conti["gia_presenti"] += 1
             else:
                 da_inviare.append(r)
@@ -236,17 +238,18 @@ def piazza(s, db, log: api.LogOrdini, righe: list[dict], turno: str) -> dict:
                 presenti = None
             for rif, r in per_rif.items():
                 if presenti and rif in presenti:
-                    _aggiorna(db, r, _da_ordine(presenti[rif], float(r["stake_richiesto"])))
+                    _aggiorna(db, tabella, r,
+                              _da_ordine(presenti[rif], float(r["stake_richiesto"])))
                     conti["inviate"] += 1
                 else:
-                    _aggiorna(db, r, {"stato": "incerta", "errore": f"rete: {e}"})
+                    _aggiorna(db, tabella, r, {"stato": "incerta", "errore": f"rete: {e}"})
                     conti["incerte"] += 1
             continue
         except RuntimeError as e:
             # Errore dell'API: la richiesta e' stata rifiutata per intero.
             log.scrivi("placeOrders", market_id, richiesta, {"errore": str(e)}, "errore_api")
             for r in per_rif.values():
-                _aggiorna(db, r, {"stato": "respinta", "errore": str(e)[:500]})
+                _aggiorna(db, tabella, r, {"stato": "respinta", "errore": str(e)[:500]})
                 conti["respinte"] += 1
             continue
 
@@ -258,21 +261,22 @@ def piazza(s, db, log: api.LogOrdini, righe: list[dict], turno: str) -> dict:
                 continue
             if rep.get("status") == "SUCCESS":
                 abbinato = float(rep.get("sizeMatched") or 0)
-                _aggiorna(db, r, {"stato": _stato(float(r["stake_richiesto"]), abbinato),
-                                  "bet_id": rep.get("betId"),
-                                  "piazzata_il": rep.get("placedDate"),
-                                  "stake_abbinato": abbinato,
-                                  "quota_abbinata": rep.get("averagePriceMatched") or None})
+                _aggiorna(db, tabella, r, {
+                    "stato": _stato(float(r["stake_richiesto"]), abbinato),
+                    "bet_id": rep.get("betId"),
+                    "piazzata_il": rep.get("placedDate"),
+                    "stake_abbinato": abbinato,
+                    "quota_abbinata": rep.get("averagePriceMatched") or None})
                 conti["inviate"] += 1
                 conti["abbinato"] += abbinato
             else:
                 codice = rep.get("errorCode") or esito.get("errorCode")
-                _aggiorna(db, r, {"stato": "respinta", "errore": codice})
+                _aggiorna(db, tabella, r, {"stato": "respinta", "errore": codice})
                 conti["respinte"] += 1
         for r in per_rif.values():          # nessun report per questa istruzione
-            _aggiorna(db, r, {"stato": "respinta",
-                              "errore": f"nessun report ({esito.get('status')} "
-                                        f"{esito.get('errorCode')})"})
+            _aggiorna(db, tabella, r, {"stato": "respinta",
+                                       "errore": f"nessun report ({esito.get('status')} "
+                                                 f"{esito.get('errorCode')})"})
             conti["respinte"] += 1
     return conti
 

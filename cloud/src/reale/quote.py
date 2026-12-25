@@ -8,15 +8,14 @@ Due usi diversi, stesso dato.
 
 `--fotografa` (ogni 2 ore, timer systemd) scrive in `quote_snapshot` miglior
 back e miglior lay di ogni selezione 1X2, Over/Under 2.5 e Goal/No Goal (BTTS)
-dei cinque campionati. Il Goal/No Goal non si gioca: si fotografa per
-valutarlo su carta. Non gioca e non
+dei cinque campionati. Non gioca e non
 sceglie nulla: e' l'archivio per decidere *quando* conviene piazzare. Fra
 qualche settimana dira' a che distanza dal via i prezzi delle nostre selezioni
 battono la chiusura. Una regola sul momento si decide con questi dati e si
 pre-registra; non si sceglie a occhio.
 
 `--chiusura` (ogni 5 minuti, timer systemd) serve il CLV. Per ogni giocata
-reale aperta il cui calcio d'inizio cade nei prossimi 12 minuti:
+reale aperta (anche Goal/No Goal, tabella `giocate_reali_btts`) il cui calcio d'inizio cade nei prossimi 12 minuti:
   - aggiorna importo e quota abbinati (un ordine puo' abbinarsi dopo l'invio);
   - registra il miglior back del momento come quota di chiusura. Ogni
     passaggio la sovrascrive, quindi resta l'ultima lettura prima del via:
@@ -38,6 +37,7 @@ from src.reale.selezione import _tipo                  # noqa: E402
 
 FINESTRA_CHIUSURA = timedelta(minutes=12)
 APERTE = ("piazzata", "parziale", "abbinata")
+TABELLA_BTTS = "giocate_reali_btts"        # Goal/No Goal con soldi veri: btts_reale.py
 
 
 def righe_fotografia(cat: list[dict], book: dict[str, dict], motivo: str) -> list[dict]:
@@ -68,8 +68,6 @@ def righe_fotografia(cat: list[dict], book: dict[str, dict], motivo: str) -> lis
 
 
 def fotografa(s, db, giorni: int) -> int:
-    # 1X2 e Over/Under 2.5 si giocano; Goal/No Goal si fotografa soltanto,
-    # per valutarlo su carta prima di decidere se giocarlo.
     cat = api.catalogo(s, timedelta(0), timedelta(days=giorni),
                        tipi=("MATCH_ODDS", "OVER_UNDER_25", "BOTH_TEAMS_TO_SCORE"))
     book = api.libri(s, sorted({c["marketId"] for c in cat}))
@@ -81,24 +79,29 @@ def fotografa(s, db, giorni: int) -> int:
 
 
 def chiusura(db, sessione_factory, adesso: datetime | None = None) -> int:
-    """Quota di chiusura per le giocate reali e per quelle su carta Goal/No Goal.
+    """Quota di chiusura per le giocate reali e per quelle Goal/No Goal, reali e su carta.
 
-    Le due parti sono indipendenti: un errore sulla carta non ferma mai quella
-    reale, che gira per prima.
+    Le parti sono indipendenti: un errore sul Goal/No Goal non ferma mai il
+    braccio reale principale, che gira per primo.
     """
     adesso = adesso or datetime.now(timezone.utc)
-    aperte = db.select("giocate_reali", colonne="*", filtri={
-        "stato": f"in.({','.join(APERTE)})",
-        "inizio": f"lte.{(adesso + FINESTRA_CHIUSURA).isoformat()}",
-    })
-    aperte = [r for r in aperte
-              if datetime.fromisoformat(r["inizio"].replace("Z", "+00:00")) > adesso]
+    aperte = reali_in_partenza(db, adesso)
+    try:
+        btts = reali_in_partenza(db, adesso, TABELLA_BTTS)
+    except Exception:                                        # noqa: BLE001
+        btts = []          # tabella non ancora creata: niente da fare
     carta = carta_in_partenza(db, adesso)
-    if not aperte and not carta:
+    if not aperte and not btts and not carta:
         return 0
     s = sessione_factory()
     if aperte:
         chiusura_reali(s, db, aperte, adesso)
+    if btts:
+        try:
+            chiusura_reali(s, db, btts, adesso, TABELLA_BTTS)
+        except Exception as e:                               # noqa: BLE001
+            print(f"[!] chiusura Goal/No Goal reale: {e}")
+            db.log("reale_btts_chiusura", "errore", 0, str(e)[:500])
     if carta:
         try:
             chiusura_carta(s, db, carta, adesso)
@@ -108,7 +111,17 @@ def chiusura(db, sessione_factory, adesso: datetime | None = None) -> int:
     return 0
 
 
-def chiusura_reali(s, db, aperte: list[dict], adesso: datetime) -> None:
+def reali_in_partenza(db, adesso: datetime, tabella: str = "giocate_reali") -> list[dict]:
+    righe = db.select(tabella, colonne="*", filtri={
+        "stato": f"in.({','.join(APERTE)})",
+        "inizio": f"lte.{(adesso + FINESTRA_CHIUSURA).isoformat()}",
+    })
+    return [r for r in righe
+            if datetime.fromisoformat(r["inizio"].replace("Z", "+00:00")) > adesso]
+
+
+def chiusura_reali(s, db, aperte: list[dict], adesso: datetime,
+                   tabella: str = "giocate_reali") -> None:
     # 1. stato degli ordini: importo e quota abbinati fino a questo momento
     bet_ids = [r["bet_id"] for r in aperte if r.get("bet_id")]
     ordini = {}
@@ -141,16 +154,18 @@ def chiusura_reali(s, db, aperte: list[dict], adesso: datetime) -> None:
                 if q:
                     valori["clv"] = round(float(q) / back - 1, 6)
         if valori:
-            db.update("giocate_reali", {"id": f"eq.{r['id']}"}, valori)
+            db.update(tabella, {"id": f"eq.{r['id']}"}, valori)
 
     # 3. anche nell'archivio delle fotografie, con motivo 'chiusura'
-    cat = [c for c in api.catalogo(s, timedelta(minutes=-5), FINESTRA_CHIUSURA)
+    tipi = {"tipi": ("BOTH_TEAMS_TO_SCORE",)} if tabella == TABELLA_BTTS else {}
+    cat = [c for c in api.catalogo(s, timedelta(minutes=-5), FINESTRA_CHIUSURA, **tipi)
            if c["marketId"] in set(market_ids)]
     righe = righe_fotografia(cat, book, "chiusura")
     if righe:
         db.insert("quote_snapshot", righe)
-    print(f"chiusura: {len(aperte)} giocate aggiornate su {len(market_ids)} mercati")
-    db.log("reale_chiusura", "ok", len(aperte), "")
+    print(f"chiusura {tabella}: {len(aperte)} giocate aggiornate su {len(market_ids)} mercati")
+    db.log("reale_btts_chiusura" if tabella == TABELLA_BTTS else "reale_chiusura",
+           "ok", len(aperte), "")
 
 
 def carta_in_partenza(db, adesso: datetime) -> list[dict]:

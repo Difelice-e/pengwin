@@ -202,7 +202,7 @@ Non manda mai due volte lo stesso ordine.
 
 Log di ogni ordine: tabella `ordini_log` e copia locale in `~/.betfair/ordini/`.
 
-Test senza rete, dalla cartella `cloud/`: `python tests/betfair_prova.py`, `python tests/reale.py`, `python tests/carta_btts.py`, `python tests/contabilizza.py`, `python tests/automatico.py`.
+Test senza rete, dalla cartella `cloud/`: `python tests/betfair_prova.py`, `python tests/reale.py`, `python tests/carta_btts.py`, `python tests/contabilizza.py`, `python tests/automatico.py`, `python tests/btts_reale.py`.
 
 ## 9. Esiti e dashboard privata
 
@@ -238,8 +238,10 @@ a giovedì 23:59). Senza conferma a mano:
    (`src/report/freschezza.py`: nessuna partita già giocata senza risultato, ingest riusciti nelle
    ultime 30 ore). Regole, tetti e pre-registrazione restano quelli del turno a mano; in più serve
    la pre-registrazione `braccio_reale_automatico` (`sql/automatico.sql`);
-2. Goal/No Goal su carta (`carta_btts --auto`), con la Delayed;
-3. esito di entrambi in `log_esecuzioni` (`reale_turno`, `carta_btts_turno`).
+2. Goal/No Goal con soldi veri (`btts_reale --auto`, sezione 11), solo se il passo 1 si è chiuso
+   senza errori né rifiuti;
+3. Goal/No Goal su carta (`carta_btts --auto`), con la Delayed;
+4. esito di ciascuno in `log_esecuzioni` (`reale_turno`, `reale_btts_turno`, `carta_btts_turno`).
 
 Le email (riepilogo del turno e riepilogo del mattino) e il giudizio sulle notizie li fanno due
 attività programmate di Claude, che leggono il database: il server non manda posta.
@@ -255,3 +257,28 @@ sicurezza (`/etc/apt/apt.conf.d/52pengwin-riavvio`).
 
 Il turno a mano (`--invia`, sezione 8) resta disponibile: se lo si lancia prima del timer, il
 turno automatico trova il turno già giocato e non fa niente.
+
+## 11. Goal/No Goal con soldi veri
+
+Premier e Serie A, stessa selezione dell'esperimento su carta, **2 € fissi** per giocata e al
+massimo il 5% del saldo per turno. Registro separato (`giocate_reali_btts`): queste giocate non
+entrano mai nella prova delle 200 (`giocate_reali`).
+
+Per attivarlo servono tutte e tre le cose:
+
+1. `git pull` sul server;
+2. Supabase → SQL Editor: `cloud/sql/btts_reale.sql`, dopo aver riletto la pre-registrazione in
+   fondo al file. Prima di questo passo il programma resta fermo;
+3. l'interruttore generale acceso dalla pagina privata.
+
+Anteprima, senza scrivere né giocare:
+
+```bash
+bash server/con_live.sh -m src.reale.btts_reale
+```
+
+Per spegnere solo questo mercato, nel SQL Editor:
+`update config_reale set btts_attivo = false where id = 1;`
+
+Se un invio si interrompe a metà: `bash server/con_live.sh -m src.reale.btts_reale --riprendi`.
+Chiusure ed esiti li scrivono gli stessi timer delle altre giocate reali.

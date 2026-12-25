@@ -8,11 +8,13 @@ weekend, martedi' 14:00 per le infrasettimanali). Nessuna conferma a mano.
 Passi, in quest'ordine:
   1. turno reale con soldi veri (`turno --auto`), con la Live App Key che il
      servizio carica da ~/.betfair/live.env;
-  2. Goal/No Goal su carta (`carta_btts --auto`), con la Delayed di
+  2. Goal/No Goal con soldi veri (`btts_reale --auto`), sempre con la Live,
+     solo se il passo 1 si e' chiuso senza errori ne' rifiuti;
+  3. Goal/No Goal su carta (`carta_btts --auto`), con la Delayed di
      betfair.env: e' lettura e simulazione, l'uso per cui Betfair la prevede.
      Gira anche se il turno reale e' fermo o rifiutato: non muove denaro;
-  3. esito di ciascun passo in `log_esecuzioni` (job `reale_turno` e
-     `carta_btts_turno`), con le righe che spiegano cosa e' successo. Da li'
+  4. esito di ciascun passo in `log_esecuzioni` (job `reale_turno`,
+     `reale_btts_turno` e `carta_btts_turno`), con le righe che spiegano cosa e' successo. Da li'
      lo leggono l'attivita' programmata di Claude che manda l'email e la
      pagina privata.
 
@@ -108,7 +110,7 @@ def main(argv=None) -> int:
     ap.add_argument("--prova", action="store_true", help="solo anteprime, nessun ordine")
     a = ap.parse_args(argv)
 
-    from src.reale import carta_btts, turno               # import qui: pesano (modello)
+    from src.reale import btts_reale, carta_btts, turno               # import qui: pesano (modello)
 
     api.carica_env()
     db = client()
@@ -131,7 +133,17 @@ def main(argv=None) -> int:
     if not a.prova:
         db.log("reale_turno", esito, conta(testo, "inviate"), riassunto(testo))
 
-    # 2. carta, con la Delayed
+    # 2. Goal/No Goal con soldi veri. Se il turno principale e' fermo, rifiutato
+    # o incerto non si aggiungono altri ordini: prima si guarda cosa e' successo.
+    eb = "saltato"
+    if codice == 0 or a.prova:
+        cb, tb = esegui(btts_reale.main, [] if a.prova else ["--auto"])
+        eb = "prova" if a.prova else esito_turno(cb, tb)
+        print(f">>> Goal/No Goal reale: {eb} (uscita {cb})")
+        if not a.prova:
+            db.log("reale_btts_turno", eb, conta(tb, "inviate"), riassunto(tb))
+
+    # 3. carta, con la Delayed
     delayed = chiave_delayed()
     if delayed:
         os.environ["BETFAIR_APP_KEY"] = delayed
@@ -142,7 +154,7 @@ def main(argv=None) -> int:
     if not a.prova:
         db.log("carta_btts_turno", e2, conta(t2, "registrate"), riassunto(t2))
 
-    return 1 if esito in ("errore", "incerto") or e2 == "errore" else 0
+    return 1 if {esito, eb} & {"errore", "incerto"} or e2 == "errore" else 0
 
 
 if __name__ == "__main__":
